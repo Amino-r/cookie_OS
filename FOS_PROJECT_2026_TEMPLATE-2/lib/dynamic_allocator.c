@@ -26,7 +26,7 @@ void buddy_init()
 	}
 }
 //====================================
-// [2] PRINT SIZE OF FREE LISTS:
+// [2] PRINT SIZE OF FREE LISTS:§
 //====================================
 void PrintFreeBlockLists()
 {
@@ -92,7 +92,7 @@ void *alloc_block(uint32 requiredSize)
 	pseduo code
 	 calculate actualRequiredSize = requiredSize + META_DATA_SIZE
 	 if actualRequiredSize > BLOCK_SIZE(BUDDY_UPPER_LEVEL) or actualRequiredSize == 0 return NULL
-	 find the level of the block that can fit this size, level = ceil(log2(actualRequiredSize))
+	 find the level of the block that can fit this size 
 	 for each level from level to BUDDY_UPPER_LEVEL
 		if there is a free block in that level
 			 split the block until we reach the required level
@@ -102,19 +102,17 @@ void *alloc_block(uint32 requiredSize)
 		if we reach the end of the loop and we didnt find a free block, return NULL
 
 
-
-
-
-
 	*/
 	uint32 actualRequiredSize = requiredSize + META_DATA_SIZE;
-	//check if the actualRequiredSize is greater than the maximum block size or equal to 0
-	if ((actualRequiredSize > DYN_ALLOC_MAX_BLOCK_SIZE) || actualRequiredSize == 0)
+
+	if ((actualRequiredSize > DYN_ALLOC_MAX_BLOCK_SIZE) || requiredSize == 0)
 	{
 		return NULL;
 	}
 	else
 	{
+		 struct BlockMetaData *currentblock = NULL;
+    	struct BlockMetaData *rightbuddy = NULL;
 		int level = BUDDY_LOWER_LEVEL;
 		while (BLOCK_SIZE(level) < actualRequiredSize)
 	{
@@ -124,12 +122,12 @@ void *alloc_block(uint32 requiredSize)
 	{
 		if (LIST_SIZE(&freeBlockLists[i]) > 0)
 		{
-			struct BlockMetaData *currentblock = LIST_FIRST(&freeBlockLists[i]);
+			currentblock = LIST_FIRST(&freeBlockLists[i]);
 			LIST_REMOVE(&freeBlockLists[i], currentblock);
 			while (i > level)
 			{
 				i--;
-				struct BlockMetaData *rightbuddy = (struct BlockMetaData *)((char *)currentblock + BLOCK_SIZE(i)); 
+				rightbuddy = (struct BlockMetaData *)((char *)currentblock + BLOCK_SIZE(i)); 
 				rightbuddy->level = i;
 				rightbuddy->is_free = 1;
 				LIST_INSERT_HEAD(&freeBlockLists[i], rightbuddy);
@@ -141,11 +139,34 @@ void *alloc_block(uint32 requiredSize)
 		}
 	
 	}
-	return NULL;
-}
+	void *newpage = create_buddy_space();
+	if (newpage == NULL) return NULL;
+	currentblock = (struct BlockMetaData *)newpage;
+    rightbuddy = (struct BlockMetaData *)((char *)newpage + BLOCK_SIZE(BUDDY_UPPER_LEVEL));
+	rightbuddy->level = BUDDY_UPPER_LEVEL;
+	currentblock->level = BUDDY_UPPER_LEVEL;
+	rightbuddy->is_free = 1;
+	LIST_INSERT_HEAD(&freeBlockLists[BUDDY_UPPER_LEVEL], rightbuddy);
+
+	int i = BUDDY_UPPER_LEVEL;
+
+	while (i > level){
+		i--;
+		rightbuddy = (struct BlockMetaData *)((char *)currentblock + BLOCK_SIZE(i));
+		rightbuddy->level = i;
+		rightbuddy->is_free = 1;
+		LIST_INSERT_HEAD(&freeBlockLists[i], rightbuddy);
+		currentblock->level = i;
+		
+	}
+	currentblock->is_free = 0;
+	return (void *)((char *)currentblock + META_DATA_SIZE);
 	//Comment the following line
 	//panic("alloc_block() not implemented");
 }
+}
+
+
 
 //===================================================
 // [3] FREE BLOCK WITH COALESCING:
@@ -153,10 +174,7 @@ void *alloc_block(uint32 requiredSize)
 void free_block(void *va)
 {
 	//TODO: [PROJECT'26.GM#1] DYNAMIC ALLOCATOR - [3] free_block
-	//Your code is here
-	//Comment the following line
-	//panic("free_block() not implemented");
-
+	
 	if(va == NULL){
 		return; 
 	}
@@ -176,8 +194,7 @@ void free_block(void *va)
 			 break;
 		 LIST_REMOVE(&freeBlockLists[level], block);
 		 LIST_REMOVE(&freeBlockLists[level], body);
-		 block ->is_free = 0;
-		 body  ->is_free = 0;
+		 
 		 if((uint32)body < (uint32)block)
 			 block = body;
 		 if (level == BUDDY_UPPER_LEVEL)
@@ -193,10 +210,9 @@ void free_block(void *va)
 
 		        LIST_INSERT_HEAD(&freeBlockLists[level], block);
 			 
-
-		}
-
+	}
 }
+
 
 //=================================================================================//
 //============================== BONUS FUNCTION ===================================//
