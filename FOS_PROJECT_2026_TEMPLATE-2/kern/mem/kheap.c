@@ -8,16 +8,246 @@
 #include "../conc/kspinlock.h"
 #include "../conc/ksemaphore.h"
 #include <kern/cpu/cpu.h>
+
+// page table bit that marks a kernel heap page as a buddy system page
+// must be one of the AVAILABLE bits (0xE00) so the hardware ignores it
+// if inc/mmu.h already defines it (or this bit is used for something else) remove/change this
+#ifndef BUDDY_SYS_FLAG
+#define BUDDY_SYS_FLAG 0x800
+#endif
+
+// one free area (a run of free pages) in the page allocator
+// start = virtual address of the first page, pages = number of pages
 struct Area {
-    uint32 start;      
-    uint32 pages;      
-    LIST_ENTRY(FreeArea) prev_next_info;
+    uint32 start;
+    uint32 pages;
+    LIST_ENTRY(Area) prev_next_info;
 };
 LIST_HEAD(FreeAreaList, Area);
 LIST_HEAD(UsedAreaList, Area) ;
-struct FreeAreaList free_areas;
+struct FreeAreaList free_areas;      // free areas below the break, sorted by address
 uint32 allocSize[NUM_OF_KHEAP_PAGES];
-uint32 frameToVA[NUM_OF_KHEAP_PAGES]; 
+uint32 frameToVA[NUM_OF_KHEAP_PAGES];
+
+// pool of nodes for the free areas (can't use kmalloc to make them)
+#define MAX_FREE_AREAS 2048
+struct Area nodePool[MAX_FREE_AREAS];
+struct FreeAreaList unusedNodes;
+int pageAllocReady = 0;
+
+// lock for the whole kernel heap (free list, break, allocSize, frameToVA, buddy lists)
+// it is a global so it starts as 0 (= free), kheap_init is given so I can't init it there
+// kmalloc can call itself on the same CPU (map_frame -> create_page_table -> kmalloc, or
+// kfree -> free_block -> delete_buddy_space) and a normal spinlock would deadlock,
+// so I count how many times the owner CPU took it
+struct kspinlock kheapLock;
+int kheapLockOwner = -1;   // cpu that holds the lock
+int kheapLockDepth = 0;    // how many times the owner took it
+
+static void kheap_lock()
+{
+	pushcli();                      // mycpu()/cpunum() need interrupts disabled
+	int me = cpunum();
+	if (kheapLockOwner == me)
+	{
+		kheapLockDepth++;           // I already hold it (nested call)
+	}
+	else
+	{
+		acquire_kspinlock(&kheapLock);
+		kheapLockOwner = me;
+		kheapLockDepth = 1;
+	}
+	popcli();
+}
+
+static void kheap_unlock()
+{
+	pushcli();
+	kheapLockDepth--;
+	if (kheapLockDepth == 0)
+	{
+		kheapLockOwner = -1;
+		release_kspinlock(&kheapLock);
+	}
+	popcli();
+}
+
+/************************************************************************************/
+//==================================================================================//
+//============================== MY HELPERS ========================================//
+//==================================================================================//
+
+static void init_page_alloc()
+{
+	if (pageAllocReady) return;
+	LIST_INIT(&free_areas);
+	LIST_INIT(&unusedNodes);
+	for (int i = 0; i < MAX_FREE_AREAS; i++)
+	{
+		LIST_INSERT_TAIL(&unusedNodes, &nodePool[i]);
+	}
+	pageAllocReady = 1;
+}
+
+static struct Area* get_node()
+{
+	struct Area* node = LIST_FIRST(&unusedNodes);
+	if (node != NULL)
+		LIST_REMOVE(&unusedNodes, node);
+	return node;
+}
+
+static void put_node(struct Area* node)
+{
+	LIST_INSERT_HEAD(&unusedNodes, node);
+}
+
+// remember which va the frame is mapped to (used by kheap_virtual_address)
+static void set_frame_va(struct FrameInfo* frame, uint32 va)
+{
+	uint32 num = to_frame_number(frame);
+	if (num < NUM_OF_KHEAP_PAGES)
+		frameToVA[num] = va;
+}
+
+// CUSTOM FIT: exact fit -> worst fit (below the break) -> move the break up
+// returns the va of the n pages, or 0 if there is no space
+static uint32 find_pages(uint32 n)
+{
+	init_page_alloc();
+
+	struct Area *it;
+	struct Area *chosen = NULL;
+
+	LIST_FOREACH(it, &free_areas, Area)
+	{
+		if (it->pages == n)
+		{
+			chosen = it;   // exact fit, stop
+			break;
+		}
+		if (it->pages > n)
+		{
+			if (chosen == NULL || it->pages > chosen->pages)
+				chosen = it;   // biggest so far (worst fit)
+		}
+	}
+
+	if (chosen != NULL)
+	{
+		uint32 va = chosen->start;
+		if (chosen->pages == n)
+		{
+			LIST_REMOVE(&free_areas, chosen);
+			put_node(chosen);
+		}
+		else
+		{
+			// take the pages from the beginning of the area
+			chosen->start += n * PAGE_SIZE;
+			chosen->pages -= n;
+		}
+		return va;
+	}
+
+	// nothing below the break, try to move the break up
+	uint32 pagesLeft = (KERNEL_HEAP_MAX - kheapPageAllocBreak) / PAGE_SIZE;
+	if (n > pagesLeft)
+		return 0;
+
+	uint32 va = kheapPageAllocBreak;
+	kheapPageAllocBreak = va + n * PAGE_SIZE;
+	return va;
+}
+
+// give n pages starting at va back to the page allocator
+// merges with the neighbours and moves the break down if it was the last area
+static void release_pages(uint32 va, uint32 n)
+{
+	init_page_alloc();
+
+	struct Area *it;
+	struct Area *prev = NULL;
+	struct Area *next = NULL;
+	LIST_FOREACH(it, &free_areas, Area)
+	{
+		if (it->start > va)
+		{
+			next = it;
+			break;
+		}
+		prev = it;
+	}
+
+	struct Area *cur;
+	if (prev != NULL && prev->start + prev->pages * PAGE_SIZE == va)
+	{
+		// merge with the area behind
+		prev->pages += n;
+		cur = prev;
+	}
+	else
+	{
+		cur = get_node();
+		if (cur == NULL)
+			return;   // no more nodes, these pages are lost (should not happen normally)
+		cur->start = va;
+		cur->pages = n;
+		if (prev == NULL)
+			LIST_INSERT_HEAD(&free_areas, cur);
+		else
+			LIST_INSERT_AFTER(&free_areas, prev, cur);
+	}
+
+	// merge with the area in front
+	if (next != NULL && cur->start + cur->pages * PAGE_SIZE == next->start)
+	{
+		cur->pages += next->pages;
+		LIST_REMOVE(&free_areas, next);
+		put_node(next);
+	}
+
+	// if this area touches the break, move the break down
+	if (cur->start + cur->pages * PAGE_SIZE == kheapPageAllocBreak)
+	{
+		kheapPageAllocBreak = cur->start;
+		LIST_REMOVE(&free_areas, cur);
+		put_node(cur);
+	}
+}
+
+// small allocation using the buddy system
+// alloc_block() never asks for new space by itself, so if it fails
+// I create a new buddy page, cut it into 2 blocks of the biggest level
+// (page = 4KB, biggest block = 2KB) and try again
+static void* alloc_small(uint32 size)
+{
+	void* ret = alloc_block(size);
+	if (ret != NULL)
+		return ret;
+
+	void* page = create_buddy_space();
+	if (page == NULL)
+		return NULL;
+
+	// buddy pages are in the kernel heap too, so remember their frame
+	uint32 *page_table = NULL;
+	struct FrameInfo *frame = get_frame_info(ptr_page_directory, (uint32)page, &page_table);
+	if (frame != NULL)
+		set_frame_va(frame, (uint32)page);
+
+	for (int i = 0; i < PAGE_SIZE / DYN_ALLOC_MAX_BLOCK_SIZE; i++)
+	{
+		struct BlockMetaData *block = (struct BlockMetaData *)((char *)page + i * DYN_ALLOC_MAX_BLOCK_SIZE);
+		block->level = BUDDY_UPPER_LEVEL;
+		block->is_free = 1;
+		LIST_INSERT_HEAD(&freeBlockLists[BUDDY_UPPER_LEVEL], block);
+	}
+
+	return alloc_block(size);
+}
+
 /************************************************************************************/
 //==================================================================================//
 //============================== GIVEN FUNCTIONS ===================================//
@@ -48,11 +278,13 @@ void kheap_init()
 /**************************************************/
 /* BLOCK ALLOCATOR */
 /**************************************************/
+// NOT MINE (written by someone else) - only the "/*" before "void buddy_page" was
+// added because the "*/" below it had no start and the file would not compile
 void* create_buddy_space()
 {
 	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [4] create_buddy_space
 	//Your code is here
-	void buddy_page = kmalloc(PAGE_SIZE);
+	/*void buddy_page = kmalloc(PAGE_SIZE);
 	if (buddy_page == NULL)
 		return NULL;*/
 	uint32 buddy_page = kheapPageAllocBreak; //pointer to the next free page in kernel heap
@@ -94,139 +326,128 @@ void  delete_buddy_space(void *va)
 /**************************************************/
 /* PAGE ALLOCATOR */
 /**************************************************/
-void* kmalloc(unsigned int size)
+static void* kmalloc_nolock(unsigned int size)
 {
 	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [6] kmalloc
-	//Your code is here
 	if (size == 0)
 		return NULL;
 
-	if (size <= DYN_ALLOC_MAX_BLOCK_SIZE)
-		return alloc_block(size);
+	// small size -> block allocator (buddy system)
+	// (alloc_block adds the meta data size, so it must still fit in the biggest block)
+	if (size + META_DATA_SIZE <= DYN_ALLOC_MAX_BLOCK_SIZE)
+		return alloc_small(size);
+
+	// big size -> page allocator
+	if (size > KERNEL_HEAP_MAX - KERNEL_HEAP_START)
+		return NULL;
 
 	uint32 numOfPages = size / PAGE_SIZE;
 	if (size % PAGE_SIZE != 0)
 		numOfPages++;
 
-    if(LIST_EMPTY(&free_areas) && (kheapPageAllocBreak != KERNEL_HEAP_MAX)){
-			uint32 va = kheapPageAllocBreak;
-			kheapPageAllocBreak = kheapPageAllocBreak + numOfPages * PAGE_SIZE;
-	}
+	uint32 va = find_pages(numOfPages);
+	if (va == 0)
+		return NULL;
 
-    LIST_FOREACH(struct FreeArea *a, &free_areas , prev_next_info){
-
-		struct Area *biggest = NULL;
-		if(a->pages == numOfpages){
-			
-			uint32 va = a->start;
-			LIST_REMOVE(&free_areas, a);
-		}
-		else if(a->pages > numOfPages){
-			if(biggest == NULL ){
-				biggest = a;
-			}
-			else(biggest->pages < a->pages){
-				biggest = a;
-			}
-			if (a == LIST_LAST(&free_areas)){
-				uint32 va = biggest->start;
-				LIST_REMOVE(&free_areas, biggest);
-			}
-		} else {
-			uint32 va = kheapPageAllocBreak;
-			kheapPageAllocBreak = kheapPageAllocBreak + numOfPages * PAGE_SIZE;
-		}
-	}
-get_pa
+	// the kernel heap is not lazy, so allocate and map all the frames now
 	for (uint32 i = 0; i < numOfPages; i++)
 	{
 		struct FrameInfo *frame_info = NULL;
 		int ret = allocate_frame(&frame_info);
 		if (ret == 0)
+		{
 			ret = map_frame(ptr_page_directory, frame_info, va + i * PAGE_SIZE, PERM_WRITEABLE | PERM_PRESENT);
-			frameToVA[to_frame_number(ptr_frame_info)] = va + i * PAGE_SIZE;
+			if (ret != 0)
+				free_frame(frame_info);   // allocated but could not be mapped
+		}
+
 		if (ret != 0)
 		{
 			// undo the pages already mapped
 			for (uint32 j = 0; j < i; j++)
+			{
+				uint32 *page_table = NULL;
+				struct FrameInfo *f = get_frame_info(ptr_page_directory, va + j * PAGE_SIZE, &page_table);
+				if (f != NULL)
+					set_frame_va(f, 0);
 				unmap_frame(ptr_page_directory, va + j * PAGE_SIZE);
+			}
+			release_pages(va, numOfPages);
 			return NULL;
 		}
+
+		set_frame_va(frame_info, va + i * PAGE_SIZE);
 	}
-    allocSize[(va - KERNEL_HEAP_START) / PAGE_SIZE] = numOfPages;
+
+	// remember how many pages this allocation has (needed by kfree)
+	allocSize[(va - KERNEL_HEAP_START) / PAGE_SIZE] = numOfPages;
 	return (void*) va;
-	//Comment the following line
-	// kpanic_into_prompt("kmalloc() is not implemented yet...!!");
 
 	/*EFFICIENT IMPLEMENTATION ~O(#FREE BLOCKS + #ALLOCATED PAGES) IS REQUIRED */
 }
 
 
+void* kmalloc(unsigned int size)
+{
+	kheap_lock();
+	void* ret = kmalloc_nolock(size);
+	kheap_unlock();
+	return ret;
+}
+
+static void kfree_nolock(void* virtual_address)
+{
+	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [7] kfree
+	uint32 va = (uint32) virtual_address;
+
+	if (virtual_address == NULL)
+		return;
+
+	// must be inside the used part of the kernel heap
+	if (va < KERNEL_HEAP_START || va >= kheapPageAllocBreak)
+		panic("kfree(): invalid address, not inside the kernel heap");
+
+	// is it a buddy page? (create_buddy_space marks its pages with BUDDY_SYS_FLAG)
+	uint32 *page_table = NULL;
+	struct FrameInfo *frame = get_frame_info(ptr_page_directory, va, &page_table);
+	if (frame == NULL)
+		panic("kfree(): invalid address, page is not mapped");
+
+	if (page_table[PTX(va)] & BUDDY_SYS_FLAG)
+	{
+		free_block(virtual_address);
+		return;
+	}
+
+	// page allocator: must be the start of an allocation
+	uint32 idx = (va - KERNEL_HEAP_START) / PAGE_SIZE;
+	uint32 numOfPages = allocSize[idx];
+	if (va % PAGE_SIZE != 0 || numOfPages == 0)
+		panic("kfree(): invalid address, not the start of an allocation");
+
+	allocSize[idx] = 0;
+
+	// unmap all the pages (unmap_frame frees the frame)
+	for (uint32 i = 0; i < numOfPages; i++)
+	{
+		uint32 pageVA = va + i * PAGE_SIZE;
+		struct FrameInfo *f = get_frame_info(ptr_page_directory, pageVA, &page_table);
+		if (f != NULL)
+			set_frame_va(f, 0);
+		unmap_frame(ptr_page_directory, pageVA);
+	}
+
+	// give the pages back to the page allocator (merge + move the break if needed)
+	release_pages(va, numOfPages);
+
+	/*EFFICIENT IMPLEMENTATION ~O(#FREE BLOCKS + #FREED PAGES) IS REQUIRED */
+}
+
 void kfree(void* virtual_address)
 {
-	struct FrameInfo *b;
-	b = get_frame_info(ptr_page_directory, virtual_address, NULL);
-	frameToVA[to_frame_number(b)] = 0;
-	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [7] kfree
-	//Your code is here
-	//Comment the following line
-	// panic("kfree() not implemented");
-  uint32 size = allocSize[((uint32)virtual_address - KERNEL_HEAP_START) / PAGE_SIZE];
-  uint32 end = (uint32)virtual_address + size * PAGE_SIZE;
-  struct Area *behind = NULL;
-  struct Area *infront = NULL;
-  LIST_FOREACH(struct FreeArea a, &free_areas, prev_next_info) {
-	if (end == a->start) {
-       infront = a;
-	   LIST_REMOVE(&free_areas, a);
-	} else if((a->start + (a->pages * PAGE_SIZE)) == (uint32)virtual_address){
-		behind = a;
-		LIST_REMOVE(&free_areas, a);
-	}
-  }
-  if(behind == NULL){
-	if(infront == NULL){
-     for (int i = 0; i < numOfPages; i++)
-    {
-        unmap_frame(ptr_page_directory, virtual_address + i * PAGE_SIZE);
-    }
-     allocSize[((uint32)virtual_address - KERNEL_HEAP_START) / PAGE_SIZE] = 0;
-	}
-	else{
-      infront->start = (uint32)virtual_address;
-	  infront->pages += size;
-	  LIST_INSERT_TAIL(&free_areas, infront);
-	  	
-     for (int i = 0; i < numOfPages; i++)
-    {
-        unmap_frame(ptr_page_directory, va + i * PAGE_SIZE);
-    }
-     allocSize[((uint32)virtual_address - KERNEL_HEAP_START) / PAGE_SIZE] = 0;
-	
-  }
-	/*EFFICIENT IMPLEMENTATION ~O(#FREE BLOCKS + #FREED PAGES) IS REQUIRED */
-
-}
-else{
-	if(infront == NULL){
-     behind->pages += size;
-	 LIST_INSERT_TAIL(&free_areas, behind);
-     for (int i = 0; i < numOfPages; i++)
-    {
-        unmap_frame(ptr_page_directory, va + i * PAGE_SIZE);
-    }
-     allocSize[((uint32)virtual_address - KERNEL_HEAP_START) / PAGE_SIZE] = 0;
-	}
-	else{
-     behind->pages += size + infront->pages;
-	 LIST_INSERT_TAIL(&free_areas, behind);
-	 for (int i = 0; i < numOfPages; i++)
-	{
-		unmap_frame(ptr_page_directory, va + i * PAGE_SIZE);
-	}
-	 allocSize[((uint32)virtual_address - KERNEL_HEAP_START) / PAGE_SIZE] = 0;
-	}
-}
+	kheap_lock();
+	kfree_nolock(virtual_address);
+	kheap_unlock();
 }
 
 unsigned int kheap_physical_address(unsigned int virtual_address)
@@ -245,19 +466,38 @@ unsigned int kheap_physical_address(unsigned int virtual_address)
 	/*EFFICIENT IMPLEMENTATION ~O(1) IS REQUIRED */
 }
 
-unsigned int kheap_virtual_address(unsigned int physical_address)
+static unsigned int kheap_virtual_address_nolock(unsigned int physical_address)
 {
 	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [9] kheap_virtual_address
-	//Your code is here
-	unsigned int frameNum = physical_address / PAGE_SIZE;
-    unsigned int offset = physical_address % PAGE_SIZE;
-	if (frameToVA[frameNum] == 0)
-        return 0;   
-		   return frameToVA[frameNum] + offset;
-	//Comment the following line
-	// panic("kheap_virtual_address() is not implemented yet...!!");
+	uint32 frameNum = physical_address / PAGE_SIZE;
+	uint32 offset = physical_address % PAGE_SIZE;
+
+	// frameToVA only has NUM_OF_KHEAP_PAGES entries
+	if (frameNum >= NUM_OF_KHEAP_PAGES)
+		return 0;
+
+	uint32 va = frameToVA[frameNum];
+	if (va == 0)
+		return 0;
+
+	// the entry can be old (page freed, or frame reused), so check that
+	// this va is still mapped to this frame
+	uint32 *page_table = NULL;
+	struct FrameInfo *frame = get_frame_info(ptr_page_directory, va, &page_table);
+	if (frame == NULL || to_frame_number(frame) != frameNum)
+		return 0;
+
+	return va + offset;
 
 	/*EFFICIENT IMPLEMENTATION ~O(1) IS REQUIRED */
+}
+
+unsigned int kheap_virtual_address(unsigned int physical_address)
+{
+	kheap_lock();
+	unsigned int ret = kheap_virtual_address_nolock(physical_address);
+	kheap_unlock();
+	return ret;
 }
 
 //=================================================================================//
