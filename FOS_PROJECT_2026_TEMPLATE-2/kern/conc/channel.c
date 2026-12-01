@@ -40,8 +40,24 @@ void sleep(struct Channel *chan, struct kspinlock* lk)
 {
 	//TODO: [PROJECT'26.GM#4] BLOCKING - [13] Channel sleep
 	//Your code is here
-	//Comment the following line
-	panic("sleep() is not implemented yet...!!");
+	//panic("wakeup_one() is not implemented yet...!!");
+
+	//process that we want to sleep it
+	struct Env *current_pro = get_cpu_proc();
+
+	//lock the process queue then release the spinlock 
+	acquire_spinlock(&ProcessQueues.qlock);
+    release_spinlock(lk);
+	//make current process blocked
+	current_pro ->env_status = ENV_BLOCKED;
+    //add current process to channel (blocked queue)
+	enqueue(&(chan->queue), current_pro);
+    //schedule the next ready process
+	sched();
+	//release the spinlock 
+	release_spinlock(&ProcessQueues.qlock);
+	acquire_spinlock(lk);
+
 }
 
 //==================================================
@@ -56,7 +72,19 @@ void wakeup_one(struct Channel *chan)
 	//TODO: [PROJECT'26.GM#4] BLOCKING - [14] Channel wakeup_one
 	//Your code is here
 	//Comment the following line
-	panic("wakeup_one() is not implemented yet...!!");
+    //panic("wakeup_one() is not implemented yet...!!");
+
+	acquire_spinlock(&ProcessQueues.qlock);
+	//check if any processes in channel (blocked queue)? 
+	if (queue_size(&(chan->queue)) != 0)      
+	{
+		struct Env *process = dequeue(&(chan->queue));  
+		//change status from blocked to ready  
+		//process ->env_status = ENV_READY; المغترض نمسحهااا 
+		//add process to ready queue
+		sched_insert_ready(process);
+	}     
+	release_spinlock(&ProcessQueues.qlock);
 }
 
 //====================================================
@@ -71,6 +99,17 @@ void wakeup_all(struct Channel *chan)
 	//TODO: [PROJECT'26.GM#4] BLOCKING - [15] Channel wakeup_all
 	//Your code is here
 	//Comment the following line
-	panic("wakeup_all() is not implemented yet...!!");
+	//panic("wakeup_all() is not implemented yet...!!");
+
+	//same as wakeup_one function but  we want to wakeup all processes in the channel (using while loop)
+	acquire_spinlock(&ProcessQueues.qlock);
+	while (queue_size(&(chan->queue))!=0)
+	{
+		struct Env *process = dequeue(&(chan->queue));  
+		//process ->env_status = ENV_READY;
+		sched_insert_ready(process);
+	}
+	release_spinlock(&ProcessQueues.qlock);
+	
 }
 
