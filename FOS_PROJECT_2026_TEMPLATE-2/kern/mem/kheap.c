@@ -1,5 +1,5 @@
 #include "kheap.h"
-
+#define BUDDY_SYS_FLAG 0x200
 #include <inc/memlayout.h>
 #include <inc/dynamic_allocator.h>
 #include <kern/conc/sleeplock.h>
