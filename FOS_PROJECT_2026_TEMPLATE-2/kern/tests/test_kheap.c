@@ -1,5 +1,5 @@
 #include "test_kheap.h"
-
+#define BUDDY_SYS_FLAG 0x200
 #include <inc/memlayout.h>
 #include <inc/queue.h>
 #include <inc/dynamic_allocator.h>
