@@ -45,20 +45,13 @@ int holding_sleeplock(struct sleeplock *lk)
 //=====================================================================================//
 void acquire_sleeplock(struct sleeplock *lk)
 {
+	acquire_kspinlock(&lk->lk);
+	while (lk->locked)
+		sleep(&lk->chan, &lk->lk);
 
-    //TODO: [PROJECT'26.GM#4] BLOCKING - [16] SleepLock acquire_sleeplock
-    //Your code is here
-    //Comment the following line
-    //panic("acquire_sleeplock() is not implemented yet...!!");
-
-    acquire_kspinlock(&(lk->lk)); 
-    while(lk->locked == 1){
-        sleep(&(lk->chan), &(lk->lk));
-    }
-    lk->locked = 1; 
-    if(get_cpu_proc() != NULL) lk->pid = get_cpu_proc()->env_id;
-    release_kspinlock(&(lk->lk));
-
+	lk->locked = 1;
+	lk->pid = get_cpu_proc()->env_id;
+	release_kspinlock(&lk->lk);
 }
 
 void release_sleeplock(struct sleeplock *lk)

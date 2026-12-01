@@ -46,8 +46,8 @@ void sleep(struct Channel *chan, struct kspinlock* lk)
 	struct Env *current_pro = get_cpu_proc();
 
 	//lock the process queue then release the spinlock 
-	acquire_spinlock(&ProcessQueues.qlock);
-    release_spinlock(lk);
+	acquire_kspinlock(&ProcessQueues.qlock);
+    release_kspinlock(lk);
 	//make current process blocked
 	current_pro ->env_status = ENV_BLOCKED;
     //add current process to channel (blocked queue)
@@ -55,8 +55,8 @@ void sleep(struct Channel *chan, struct kspinlock* lk)
     //schedule the next ready process
 	sched();
 	//release the spinlock 
-	release_spinlock(&ProcessQueues.qlock);
-	acquire_spinlock(lk);
+	release_kspinlock(&ProcessQueues.qlock);
+	acquire_kspinlock(lk);
 
 }
 
@@ -74,7 +74,7 @@ void wakeup_one(struct Channel *chan)
 	//Comment the following line
     //panic("wakeup_one() is not implemented yet...!!");
 
-	acquire_spinlock(&ProcessQueues.qlock);
+	acquire_kspinlock(&ProcessQueues.qlock);
 	//check if any processes in channel (blocked queue)? 
 	if (queue_size(&(chan->queue)) != 0)      
 	{
@@ -84,7 +84,7 @@ void wakeup_one(struct Channel *chan)
 		//add process to ready queue
 		sched_insert_ready(process);
 	}     
-	release_spinlock(&ProcessQueues.qlock);
+	release_kspinlock(&ProcessQueues.qlock);
 }
 
 //====================================================
@@ -102,14 +102,14 @@ void wakeup_all(struct Channel *chan)
 	//panic("wakeup_all() is not implemented yet...!!");
 
 	//same as wakeup_one function but  we want to wakeup all processes in the channel (using while loop)
-	acquire_spinlock(&ProcessQueues.qlock);
+	acquire_kspinlock(&ProcessQueues.qlock);
 	while (queue_size(&(chan->queue))!=0)
 	{
 		struct Env *process = dequeue(&(chan->queue));  
 		//process ->env_status = ENV_READY;
 		sched_insert_ready(process);
 	}
-	release_spinlock(&ProcessQueues.qlock);
+	release_kspinlock(&ProcessQueues.qlock);
 	
 }
 

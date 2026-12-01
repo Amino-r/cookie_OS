@@ -31,7 +31,7 @@ struct Mailbox
 	struct kspinlock lk;			//Lock to protect the mailbox
 	/*linked list links*/
 	LIST_ENTRY(Mailbox) prev_next_info;
-} __attribute__((packed));
+}; //__attribute__((packed));
 LIST_HEAD(MailBoxList, Mailbox);
 struct MailBoxList mailbox_list;
 /******************************************************************************/

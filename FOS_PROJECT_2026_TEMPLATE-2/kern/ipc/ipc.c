@@ -6,6 +6,11 @@
  */
 #include <kern/ipc/ipc.h>
 #include <inc/error.h>
+#include <kern/mem/kheap.h>
+#include <kern/conc/kspinlock.h>
+#include <kern/conc/channel.h>
+#include <kern/proc/user_environment.h>
+#include <kern/cpu/cpu.h>
 
 //==================================================================================//
 //============================== GIVEN FUNCTIONS ===================================//
@@ -127,7 +132,7 @@ int ipc_get_mailbox(uint32 mailboxHandle, struct Mailbox **mb, uint8 connectType
 	//TODO: [PROJECT'26.IM#5] IPC#2 - [5] ipc_get_mailbox
 	//Your code is here
 	//Comment the following line
-	//panic("ipc_get_mailbox() is not implemented yet...!!");
+	panic("ipc_get_mailbox() is not implemented yet...!!");
 
 	/* Get a pointer to the mailbox object using the info from the given handle
 	 * "mb" is a return param (passed by reference)
@@ -241,10 +246,47 @@ int sys_ipc_create_mailbox(char *mailboxName)
 
 int sys_ipc_delete_mailbox(uint32 mailboxHandle)
 {
-	//TODO: [PROJECT'26.IM#5] IPC#2 - [2] sys_ipc_delete_mailbox
-	//Your code is here
-	//Comment the following line
-	panic("sys_ipc_delete_mailbox() is not implemented yet...!!");
+	struct Env *env = get_cpu_proc();
+	struct Mailbox *mb = NULL;
+	struct MailboxHandle *handle;
+	int ret;
+
+	if (env == NULL) return E_BAD_ENV;
+	ret = ipc_get_mailbox(mailboxHandle, &mb, MB_OWNER);
+	if (ret < 0) return ret;
+	if (mb == NULL) return E_MB_NOT_EXIST;
+
+	/* A mailbox cannot be deleted while other environments are connected. */
+	for (int i = 0; i < MB_MAX_SENDERS; i++)
+		if (mb->senders[i] != 0) return E_MB_ENV_CONNECTED;
+	for (int i = 0; i < MB_MAX_RECEIVERS; i++)
+		if (mb->receivers[i] != 0) return E_MB_ENV_CONNECTED;
+
+	acquire_kspinlock(&env->mailboxHandles.handleslock);
+	handle = LIST_FIRST(&env->mailboxHandles.mailbox_handles_list);
+	while (handle != NULL && handle->mailboxVA != mailboxHandle)
+        handle = LIST_NEXT(handle);
+	if (handle == NULL)
+	{
+		release_kspinlock(&env->mailboxHandles.handleslock);
+		return E_MB_NOT_EXIST;
+	}
+	LIST_REMOVE(&env->mailboxHandles.mailbox_handles_list, handle);
+	free_mailbox_handle(env, handle);
+	release_kspinlock(&env->mailboxHandles.handleslock);
+
+	acquire_kspinlock(&mb->lk);
+	struct Message *msg;
+	while ((msg = LIST_FIRST(&mb->messages)) != NULL)
+	{
+		LIST_REMOVE(&mb->messages, msg);
+		kfree(msg);
+	}
+	LIST_REMOVE(&mailbox_list, mb);
+	release_kspinlock(&mb->lk);
+	memset(mb, 0, sizeof(struct Mailbox));
+	kfree(mb);
+	return 0;
 }
 
 int sys_ipc_connect(uint32 ownerID, char *mailboxName, uint8 connectType)

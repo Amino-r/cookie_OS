@@ -53,7 +53,7 @@ struct Message
 	uint16 length;			//length of data
 	/*linked list links*/
 	LIST_ENTRY(Message) prev_next_info;
-} __attribute__((packed));
+}; // __attribute__((packed));
 
 LIST_HEAD(MessagesList, Message);
 /******************************************************************************/
