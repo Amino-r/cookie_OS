@@ -118,7 +118,7 @@ romimage: file=./BIOS-bochs-latest
 
 #cpu: count=2, ips=1000000
 
-cpu: count=8, ips=10000000, model=core_duo_t2400_yonah, reset_on_triple_fault=1
+cpu: count=1, ips=10000000, model=core_duo_t2400_yonah, reset_on_triple_fault=1
 
 #=======================================================================
 # MEGS

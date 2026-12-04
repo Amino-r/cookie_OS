@@ -68,7 +68,3 @@ void release_sleeplock(struct sleeplock *lk)
     release_kspinlock(&(lk->lk));
 
 }
-
-
-
-
