@@ -1,5 +1,4 @@
 #include "kheap.h"
-#define BUDDY_SYS_FLAG 0x200
 #include <inc/memlayout.h>
 #include <inc/dynamic_allocator.h>
 #include <kern/conc/sleeplock.h>
@@ -27,7 +26,9 @@ LIST_HEAD(FreeAreaList, Area);
 LIST_HEAD(UsedAreaList, Area) ;
 struct FreeAreaList free_areas;      // free areas below the break, sorted by address
 uint32 allocSize[NUM_OF_KHEAP_PAGES];
-uint32 frameToVA[NUM_OF_KHEAP_PAGES];
+#define MAX_PHYS_FRAMES (256U * 1024U * 1024U / PAGE_SIZE)
+uint32 frameToVA[MAX_PHYS_FRAMES];
+//uint32 frameToVA[NUM_OF_KHEAP_PAGES];
 
 // pool of nodes for the free areas (can't use kmalloc to make them)
 #define MAX_FREE_AREAS 2048
@@ -107,7 +108,7 @@ static void put_node(struct Area* node)
 static void set_frame_va(struct FrameInfo* frame, uint32 va)
 {
 	uint32 num = to_frame_number(frame);
-	if (num < NUM_OF_KHEAP_PAGES)
+	if (num < number_of_frames && num < MAX_PHYS_FRAMES)
 		frameToVA[num] = va;
 }
 
@@ -287,25 +288,43 @@ void* create_buddy_space()
 	/*void buddy_page = kmalloc(PAGE_SIZE);
 	if (buddy_page == NULL)
 		return NULL;*/
+
 	uint32 buddy_page = kheapPageAllocBreak; //pointer to the next free page in kernel heap
-	if(buddy_page + PAGE_SIZE > KERNEL_HEAP_MAX)// check if the page is byond the krnel heap limit if yes return null
+
+	if (buddy_page > KERNEL_HEAP_MAX - PAGE_SIZE) // check if the page is beyond the kernel heap limit
 		return NULL;
-	int status =alloc_page(ptr_page_directory ,buddy_page,PERM_WRITEABLE,1);
-	if (status !=0 )
+
+	int status = alloc_page(ptr_page_directory, buddy_page, PERM_WRITEABLE, 1);
+	if (status != 0)
 		return NULL;
-	kheapPageAllocBreak = kheapPageAllocBreak + PAGE_SIZE; //update the break pointer to the next free page
+
 	uint32 *page_table = NULL;
-	if(get_page_table(ptr_page_directory,buddy_page,&page_table)==TABLE_NOT_EXIST){
-		unmap_frame(ptr_page_directory,buddy_page);
+	if (get_page_table(ptr_page_directory, buddy_page, &page_table) == TABLE_NOT_EXIST) {
+		unmap_frame(ptr_page_directory, buddy_page);
 		return NULL;
 	}
+
 	page_table[PTX(buddy_page)] |= BUDDY_SYS_FLAG;
-	kheapPageAllocBreak += PAGE_SIZE;
-return (void *)buddy_page;
+
+	struct FrameInfo *buddy_frame =
+		get_frame_info(ptr_page_directory, buddy_page, &page_table);
+
+	if (buddy_frame == NULL) {
+		page_table[PTX(buddy_page)] &= ~BUDDY_SYS_FLAG;
+		unmap_frame(ptr_page_directory, buddy_page);
+		return NULL;
+	}
+
+	set_frame_va(buddy_frame, buddy_page);
+
+	kheapPageAllocBreak = kheapPageAllocBreak + PAGE_SIZE; //update the break pointer to the next free page
+
+	//kheapPageAllocBreak += PAGE_SIZE;
+	return (void *)buddy_page;
+
 	//Comment the following line
 	// panic("create_buddy_space() not implemented");
 }
-
 void  delete_buddy_space(void *va)
 {
 	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [5] delete_buddy_space
@@ -472,8 +491,8 @@ static unsigned int kheap_virtual_address_nolock(unsigned int physical_address)
 	uint32 frameNum = physical_address / PAGE_SIZE;
 	uint32 offset = physical_address % PAGE_SIZE;
 
-	// frameToVA only has NUM_OF_KHEAP_PAGES entries
-	if (frameNum >= NUM_OF_KHEAP_PAGES)
+	// frameToVA only has number_of_frames entries
+	if (frameNum >= number_of_frames || frameNum >= MAX_PHYS_FRAMES)
 		return 0;
 
 	uint32 va = frameToVA[frameNum];

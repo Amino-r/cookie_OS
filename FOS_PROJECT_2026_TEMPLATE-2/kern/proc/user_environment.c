@@ -85,7 +85,6 @@ void set_environment_entry_point(struct Env* e, uint8* ptr_program_start);
 /* MAIN FUNCTIONS */
 /******************************/
 
-
 //==============================
 // 0) INITIALIZE THE ENVS LIST:
 //==============================
@@ -248,7 +247,6 @@ struct Env* env_create(char* user_program_name, unsigned int page_WS_size, unsig
 			LOG_STATMENT(cprintf("SEGMENT: allocated pages in WS = %d",allocated_pages));
 			LOG_STATMENT(cprintf("SEGMENT: remaining WS pages after allocation = %d",remaining_ws_pages));
 
-
 			/// 7.2) temporary initialize 1st page in memory then writing it on page file
 			uint32 dataSrc_va = (uint32) seg->ptr_start;
 			uint32 seg_va = (uint32) seg->virtual_address ;
@@ -299,7 +297,6 @@ struct Env* env_create(char* user_program_name, unsigned int page_WS_size, unsig
 			if (pf_add_env_page(e, start_last_page, ptr_temp_page) == E_NO_PAGE_FILE_SPACE)
 				panic("ERROR: Page File OUT OF SPACE. can't load the program in Page file!!");
 
-
 			//LOG_STRING(" -------------------- PAGE FILE: last page is written");
 
 			/// 7.5) writing the remaining seg->size_in_memory pages to disk
@@ -314,7 +311,6 @@ struct Env* env_create(char* user_program_name, unsigned int page_WS_size, unsig
 			}
 			//LOG_STRING(" -------------------- PAGE FILE: segment remaining area is written (the zeros) ");
 		}
-
 
 		///[8] Clear the modified bit of each page in the pageWorkingSet to indicate it's a clean version
 #if USE_KHEAP
@@ -654,9 +650,6 @@ void switchuvm(struct Env *proc)
 	popcli();	//enable interrupt
 }
 
-
-
-
 //===============================
 // ===RUN A GIVEN ENV ON CPU:
 //===============================
@@ -702,7 +695,6 @@ void switchuvm(struct Env *proc)
 //	env_pop_tf((curenv->env_tf));
 //}
 
-
 //============================
 //===SWITCH TO USER PROGRAM:
 //============================
@@ -733,7 +725,6 @@ void switchuvm(struct Env *proc)
 //=================================================================================//
 //=============================== END MAIN FUNCTIONS ==============================//
 //=================================================================================//
-
 
 /******************************/
 /* HELPER FUNCTIONS */
@@ -887,7 +878,6 @@ static int program_segment_alloc_map_copy_workingset(struct Env *e, struct Progr
 	return 0;
 }
 
-
 //==================================================
 // 5) DYNAMICALLY ALLOCATE SPACE FOR USER DIRECTORY:
 //==================================================
@@ -913,17 +903,25 @@ uint32 __cur_k_stk = KERNEL_HEAP_START;
 //===========================================================
 // 6) ALLOCATE SPACE FOR USER KERNEL STACK (One Per Process):
 //===========================================================
+
 void* create_user_kern_stack(uint32* ptr_user_page_directory)
 {
 #if USE_KHEAP
 	//TODO: [PROJECT'26.GM#3] FAULT HANDLER I - [10] create_user_kern_stack
 	//Your code is here
-	//Comment the following line
-	panic("create_user_kern_stack() is not implemented yet...!!");
-
 	//allocate space for the user kernel stack.
+	void* kstack_raw = kmalloc(KERNEL_STACK_SIZE + PAGE_SIZE);
+	    if (kstack_raw == NULL)
+	    {
+	        panic(" the create_user_kern_stack: Failed to allocate Kernel Stack from Kernel Heap! There is no enough heap space");
+	    }
+	    uint32 kstack__start = ROUNDUP((uint32)kstack_raw, PAGE_SIZE);
 	//remember to leave its bottom page as a GUARD PAGE (i.e. not mapped)
+	    unmap_frame(ptr_user_page_directory, kstack__start);
+
 	//return a pointer to the start of the allocated space (including the GUARD PAGE)
+	    return (void*)kstack__start;
+
 #endif
 }
 
@@ -1126,12 +1124,10 @@ void complete_environment_initialization(struct Env* e)
 
 	// You will set e->env_tf.tf_eip later.
 
-
 	// commit the allocation
 	LIST_REMOVE(&env_free_list ,e);
 	return ;
 }
-
 
 //===============================================
 // 10) SET EIP REG VALUE BY ENV ENTRY POINT:
@@ -1199,8 +1195,6 @@ struct ProgramSegment PROGRAM_SEGMENT_FIRST( uint8* ptr_program_start)
 	return seg;
 }
 
-
-
 //===============================================================================
 // 15) CLEANUP MODIFIED BUFFER [TO BE USED AS LAST STEP WHEN ADD ENV TO EXIT Q]:
 //===============================================================================
@@ -1208,5 +1202,3 @@ void cleanup_buffers(struct Env* e)
 {
 	panic("Not implemented");
 }
-
-
