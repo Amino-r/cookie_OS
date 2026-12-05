@@ -139,6 +139,8 @@ int sys_check_WS_list(uint32* WS_list_content, int actual_WS_list_size, uint32 l
 		struct Env* cur_env = get_cpu_proc();
 		assert(cur_env != NULL);
 		struct Env* env = cur_env;
+		// cprintf("WS size = %d, expected = %d\n", LIST_SIZE(&(env->page_WS_active_list)), actual_WS_list_size);
+        // env_page_ws_print(env);
 		struct WorkingSetElement* ptr_WS_element;
 
 		if (chk_status == 0 || chk_status == 1)

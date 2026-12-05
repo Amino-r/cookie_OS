@@ -224,7 +224,7 @@ static void release_pages(uint32 va, uint32 n)
 // (page = 4KB, biggest block = 2KB) and try again
 static void* alloc_small(uint32 size)
 {
-	void* ret = alloc_block(size);
+      void* ret = alloc_block(size);
 	if (ret != NULL)
 		return ret;
 
@@ -283,48 +283,38 @@ void kheap_init()
 // added because the "*/" below it had no start and the file would not compile
 void* create_buddy_space()
 {
-	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [4] create_buddy_space
+		//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [4] create_buddy_space
 	//Your code is here
 	/*void buddy_page = kmalloc(PAGE_SIZE);
 	if (buddy_page == NULL)
 		return NULL;*/
-
-	uint32 buddy_page = kheapPageAllocBreak; //pointer to the next free page in kernel heap
-
-	if (buddy_page > KERNEL_HEAP_MAX - PAGE_SIZE) // check if the page is beyond the kernel heap limit
+	uint32 buddy_page = find_pages(1);
+	if (buddy_page == 0)
 		return NULL;
 
 	int status = alloc_page(ptr_page_directory, buddy_page, PERM_WRITEABLE, 1);
 	if (status != 0)
+	{
+		release_pages(buddy_page, 1);
 		return NULL;
+	}
 
 	uint32 *page_table = NULL;
-	if (get_page_table(ptr_page_directory, buddy_page, &page_table) == TABLE_NOT_EXIST) {
+	struct FrameInfo *buddy_frame = get_frame_info(ptr_page_directory, buddy_page, &page_table);
+	if (buddy_frame == NULL)
+	{
 		unmap_frame(ptr_page_directory, buddy_page);
+		release_pages(buddy_page, 1);
 		return NULL;
 	}
 
 	page_table[PTX(buddy_page)] |= BUDDY_SYS_FLAG;
-
-	struct FrameInfo *buddy_frame =
-		get_frame_info(ptr_page_directory, buddy_page, &page_table);
-
-	if (buddy_frame == NULL) {
-		page_table[PTX(buddy_page)] &= ~BUDDY_SYS_FLAG;
-		unmap_frame(ptr_page_directory, buddy_page);
-		return NULL;
-	}
-
 	set_frame_va(buddy_frame, buddy_page);
-
-	kheapPageAllocBreak = kheapPageAllocBreak + PAGE_SIZE; //update the break pointer to the next free page
-
-	//kheapPageAllocBreak += PAGE_SIZE;
 	return (void *)buddy_page;
-
-	//Comment the following line
+		//Comment the following line
 	// panic("create_buddy_space() not implemented");
 }
+
 void  delete_buddy_space(void *va)
 {
 	//TODO: [PROJECT'26.GM#2] KERNEL HEAP - [5] delete_buddy_space
@@ -335,9 +325,8 @@ void  delete_buddy_space(void *va)
 	if(ptr_frame != NULL){
 	page_table[PTX(page_va)] &= ~BUDDY_SYS_FLAG;
 	unmap_frame(ptr_page_directory,page_va);
-	if (page_va + PAGE_SIZE == kheapPageAllocBreak)
-		kheapPageAllocBreak -= PAGE_SIZE;
-	}
+     release_pages(page_va, 1);}
+   
 	//Comment the following line
 	// panic("delete_buddy_space() not implemented");
 }
@@ -370,12 +359,15 @@ static void* kmalloc_nolock(unsigned int size)
 
 	// the kernel heap is not lazy, so allocate and map all the frames now
 	for (uint32 i = 0; i < numOfPages; i++)
-	{
+	{   
+		cprintf("C: page %d\n", i);
 		struct FrameInfo *frame_info = NULL;
 		int ret = allocate_frame(&frame_info);
+		cprintf("D: allocate_frame ret=%d\n", ret);
 		if (ret == 0)
 		{
 			ret = map_frame(ptr_page_directory, frame_info, va + i * PAGE_SIZE, PERM_WRITEABLE | PERM_PRESENT);
+				cprintf("E: map_frame ret=%d\n", ret);
 			if (ret != 0)
 				free_frame(frame_info);   // allocated but could not be mapped
 		}
@@ -408,9 +400,13 @@ static void* kmalloc_nolock(unsigned int size)
 
 void* kmalloc(unsigned int size)
 {
+	// cprintf("K1: kmalloc size=%d\n", size);
 	kheap_lock();
+	// cprintf("K2: got lock\n");
 	void* ret = kmalloc_nolock(size);
+	// cprintf("K3: done va=%x\n", ret);
 	kheap_unlock();
+	// cprintf("K4: unlocked\n");
 	return ret;
 }
 
@@ -434,6 +430,7 @@ static void kfree_nolock(void* virtual_address)
 
 	if (page_table[PTX(va)] & BUDDY_SYS_FLAG)
 	{
+		// cprintf("kfree(): freeing buddy page at va=%x\n", va);
 		free_block(virtual_address);
 		return;
 	}
@@ -464,8 +461,11 @@ static void kfree_nolock(void* virtual_address)
 
 void kfree(void* virtual_address)
 {
+	// cprintf("F1: kfree %x\n", virtual_address);
 	kheap_lock();
+	// cprintf("F2: got lock\n");
 	kfree_nolock(virtual_address);
+	// cprintf("F3: done\n");
 	kheap_unlock();
 }
 

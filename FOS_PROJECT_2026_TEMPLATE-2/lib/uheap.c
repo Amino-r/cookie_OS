@@ -348,15 +348,69 @@ void* smalloc(char *sharedVarName, uint32 size, uint8 isWritable)
 	//==============================================================
 	//DON'T CHANGE THIS CODE========================================
 	uheap_init();
-	if (size == 0) return NULL ;
+	if (size == 0) return NULL;
 	//==============================================================
 
-	//TODO: [PROJECT'26.IM#6] SHARED MEMORY - [3] smalloc
-	//Your code is here
-	//Comment the following line
-	panic("smalloc() is not implemented yet...!!");
-}
+	uint32 numOfFrames = ROUNDUP(size, PAGE_SIZE) / PAGE_SIZE;
 
+	init_page_alloc();
+
+	struct FreeArea *area = NULL;
+	struct FreeArea *exactArea = NULL;
+	struct FreeArea *worstArea = NULL;
+
+	LIST_FOREACH(area, &freeAreas, FreeArea)
+	{
+		if (area->npages == numOfFrames)
+		{
+			exactArea = area;
+			break;
+		}
+		if (area->npages > numOfFrames &&
+		    (worstArea == NULL || area->npages > worstArea->npages))
+		{
+			worstArea = area;
+		}
+	}
+
+	uint32 va;
+	if (exactArea != NULL)
+		va = USER_HEAP_START + exactArea->startPage * PAGE_SIZE;
+	else if (worstArea != NULL)
+		va = USER_HEAP_START + worstArea->startPage * PAGE_SIZE;
+	else
+	{
+		if (numOfFrames >
+		    (USER_HEAP_MAX - uheapPageAllocBreak) / PAGE_SIZE)
+			return NULL;
+
+		va = uheapPageAllocBreak;
+	}
+
+	int res = sys_create_shared_object(
+		sharedVarName, size, isWritable, (void*)va
+	);
+	if (res < 0)
+		return NULL;
+
+	if (exactArea != NULL)
+	{
+		LIST_REMOVE(&freeAreas, exactArea);
+		LIST_INSERT_HEAD(&unusedNodes, exactArea);
+	}
+	else if (worstArea != NULL)
+	{
+		worstArea->startPage += numOfFrames;
+		worstArea->npages -= numOfFrames;
+	}
+	else
+	{
+		uheapPageAllocBreak += numOfFrames * PAGE_SIZE;
+	}
+
+	pageInfo[page_index(va)] = numOfFrames;
+	return (void*)va;
+}
 //========================================
 // [6] SHARE ON ALLOCATED SHARED VARIABLE:
 //========================================
@@ -367,10 +421,77 @@ void* sget(int32 ownerEnvID, char *sharedVarName)
 	uheap_init();
 	//==============================================================
 
-	//TODO: [PROJECT'26.IM#6] SHARED MEMORY - [5] sget
-	//Your code is here
-	//Comment the following line
-	panic("sget() is not implemented yet...!!");
+	int size = 0;
+	int shareID = sys_get_share_info(ownerEnvID, sharedVarName, &size);
+	if (shareID == E_SHARED_MEM_NOT_EXISTS || size <= 0)
+		return NULL;
+
+	uint32 numOfFrames = ROUNDUP((uint32)size, PAGE_SIZE) / PAGE_SIZE;
+
+	init_page_alloc();
+
+	// Custom fit: choose an exact area first; otherwise choose the largest fit.
+	struct FreeArea *area = NULL;
+	struct FreeArea *exactArea = NULL;
+	struct FreeArea *worstArea = NULL;
+
+	LIST_FOREACH(area, &freeAreas, FreeArea)
+	{
+		if (area->npages == numOfFrames)
+		{
+			exactArea = area;
+			break;
+		}
+
+		if (area->npages > numOfFrames &&
+			(worstArea == NULL || area->npages > worstArea->npages))
+		{
+			worstArea = area;
+		}
+	}
+
+	uint32 va;
+
+	if (exactArea != NULL)
+	{
+		va = USER_HEAP_START + exactArea->startPage * PAGE_SIZE;
+	}
+	else if (worstArea != NULL)
+	{
+		va = USER_HEAP_START + worstArea->startPage * PAGE_SIZE;
+	}
+	else
+	{
+		if (uheapPageAllocBreak > USER_HEAP_MAX ||
+			numOfFrames > (USER_HEAP_MAX - uheapPageAllocBreak) / PAGE_SIZE)
+			return NULL;
+
+		va = uheapPageAllocBreak;
+	}
+
+	int ret = sys_get_shared_object(shareID, (void*)va);
+	if (ret != 0)
+		return NULL;
+
+	// Update the free-area list only after the kernel maps the share.
+	if (exactArea != NULL)
+	{
+		LIST_REMOVE(&freeAreas, exactArea);
+		LIST_INSERT_HEAD(&unusedNodes, exactArea);
+	}
+	else if (worstArea != NULL)
+	{
+		worstArea->startPage += numOfFrames;
+		worstArea->npages -= numOfFrames;
+	}
+	else
+	{
+		uheapPageAllocBreak += numOfFrames * PAGE_SIZE;
+	}
+
+	pageInfo[page_index(va)] = numOfFrames;
+
+	return (void*)va;
 }
 
 

@@ -147,7 +147,7 @@ void* sys_sbrk(int numOfPages)
 	 * NOTES:
 	 * 	1) As in real OS, allocate pages lazily. While sbrk moves the segment break, pages are not allocated
 	 * 		until the user program actually tries to access data in its heap (i.e. will be allocated via the fault handler).
-	 * 	2) Allocating additional pages for a process’ heap will fail if, for example, the free frames are exhausted
+	 * 	2) Allocating additional pages for a processï¿½ heap will fail if, for example, the free frames are exhausted
 	 * 		or the break exceed the limit of the dynamic allocator. If sys_sbrk fails, the net effect should
 	 * 		be that sys_sbrk returns (void*) -1 and that the segment break and the process heap are unaffected.
 	 * 		You might have to undo any operations you have done so far in this case.
@@ -166,9 +166,21 @@ void* sys_sbrk(int numOfPages)
 void allocate_user_mem(struct Env* e, uint32 virtual_address, uint32 size)
 {
 	//TODO: [PROJECT'26.IM#2] USER HEAP - [4] allocate_user_mem
-	//Your code is here
+	//just mark the pages, nothing is allocated in memory or page file
+	uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
+	uint32 end = ROUNDUP(virtual_address + size, PAGE_SIZE);
+
+	for(uint32 va = start; va < end; va += PAGE_SIZE)
+	{
+		uint32 *page_table = NULL;
+		int ret = get_page_table(e->env_page_directory, va, &page_table);
+		if(ret == TABLE_NOT_EXIST)
+			create_page_table(e->env_page_directory, va);
+
+		pt_set_page_permissions(e->env_page_directory, va, PERM_UHPAGE, 0);
+	}
 	//Comment the following line
-	panic("allocate_user_mem() is not implemented yet...!!");
+	// panic("allocate_user_mem() is not implemented yet...!!");
 }
 
 //=====================================
@@ -178,8 +190,28 @@ void free_user_mem(struct Env* e, uint32 virtual_address, uint32 size)
 {
 	//TODO: [PROJECT'26.IM#2] USER HEAP - [6] free_user_mem
 	//Your code is here
+	uint32 start = ROUNDDOWN(virtual_address, PAGE_SIZE);
+	uint32 end = ROUNDUP(virtual_address + size, PAGE_SIZE);
+
+	for(uint32 va = start; va < end; va += PAGE_SIZE)
+	{
+		uint32 *page_table = NULL;
+		int ret = get_page_table(e->env_page_directory, va, &page_table);
+		if(ret == TABLE_NOT_EXIST)
+			continue;   //nothing was marked here
+
+		//page is in memory (a page in the second list is not present but it is buffered)
+		uint32 perms = pt_get_page_permissions(e->env_page_directory, va);
+		if(perms & (PERM_PRESENT | PERM_BUFFERED))
+			env_page_ws_invalidate(e, va);
+
+		pf_remove_env_page(e, va);
+
+		//unmap_frame keeps the available bits so clear them
+		pt_set_page_permissions(e->env_page_directory, va, 0, PERM_UHPAGE | PERM_BUFFERED);
+	}
 	//Comment the following line
-	panic("free_user_mem() is not implemented yet...!!");
+	// panic("free_user_mem() is not implemented yet...!!");
 }
 
 //=====================================
